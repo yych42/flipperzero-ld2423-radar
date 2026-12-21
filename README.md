@@ -1,8 +1,6 @@
 # Flipper Zero HLK-LD2423 Radar App
 
-> **Warning — Hardware Testing Pending:** This application was built against Hi-Link's official HLK-LD2423 V1.00 datasheet and serial protocol specification, compiled cleanly for Flipper Zero (SDK 1.5.1), and verified with protocol unit tests, **but has not yet been tested on physical HLK-LD2423 hardware**. Verify your wiring carefully and expect minor adjustments once bench-tested.
-
-Turn your Flipper Zero into a **portable radar display and remote control** for the **Hi-Link HLK-LD2423** 24GHz millimeter-wave human presence sensor.
+Turn your Flipper Zero into a **portable radar display and remote control** for the **Hi-Link HLK-LD2423** 24GHz millimeter-wave human presence sensor. Tested on physical Flipper Zero + HLK-LD2423 hardware (see [Real-World Caveats & Notes](#real-world-caveats--notes) for limitations discovered during handheld testing).
 
 ## Overview
 
@@ -10,10 +8,10 @@ Plug in an HLK-LD2423 module and this app gives you four screens you can flip th
 
 - **Live Radar Scope:** Plots up to 3 people at once out to the sensor's full **8-meter (~26 ft)** range. You can zoom in or out (`2m`–`8m`), watch dotted movement trails, and tell moving people (solid dots) apart from people sitting or standing still (hollow rings) at a glance.
 - **Live Measurements:** Lists each tracked person's distance, direction angle, and walking speed (or `HOLD` when stationary), with a one-button toggle to Left/Right + Forward (X/Y) coordinates.
-- **On-Device Sensor Control:** Adjust the radar's max range, detection width, and single- vs. multi-person mode right from your Flipper—no PC tool needed. Also includes Metric/Imperial units, X-axis mirroring for inverted mounts, optional LED/vibration arrival alerts, and restart/factory reset.
+- **On-Device Sensor Control:** Adjust the radar's max range, detection width, and single- vs. multi-person mode right from your Flipper—no PC tool needed. Also includes Handheld filtering (on by default), Metric/Imperial units, X-axis mirroring for inverted mounts, optional LED/vibration arrival alerts, saved settings, and restart/factory reset.
 - **Status & Pinout:** Shows firmware version, active detection limits, live connection health, and a built-in wiring cheat sheet.
 
-The app also handles Flipper Zero housekeeping automatically—it turns on the 5V GPIO rail on launch (and restores it on exit), frees the serial port from background expansion settings, and keeps the screen awake while monitoring.
+The app also handles Flipper Zero housekeeping automatically—it turns on the 5V GPIO rail on launch (and restores it on exit), frees the serial port from background expansion settings, persists settings to the SD card, and keeps the screen awake while monitoring.
 
 ## Technical Features
 
@@ -23,12 +21,14 @@ The app also handles Flipper Zero housekeeping automatically—it turns on the 5
 - **Full 8 m Range & True-Scale Polar Radar Scope**:
   - Clipped fan radar arcs matching the sensor's configured detection angle (up to **±60°** configurable, 130° antenna FOV) and full **8.0 m (~26 ft)** range.
   - Instant **Up/Down zoom** (`2m` / `4m` / `6m` / `8m`, or feet in Imperial mode), with outer-rim markers for targets beyond the current zoom scale.
-  - **Static vs. Moving target distinction** (highlighting LD2423's stationary human presence detection): hollow ring for static/stationary targets (`|speed| ≤ 5 cm/s`), solid disc with approach/recede velocity tick for moving targets.
-  - **Live trajectory trails** (per-target breadcrumb history) toggled with `OK`.
+  - **Static vs. Moving target distinction** (highlighting LD2423's stationary human presence detection): hollow ring for static/stationary targets (`|speed| ≤ 5 cm/s` raw, or smoothed speed hysteresis of `≤ 20 cm/s` / `> 35 cm/s` in Handheld mode), solid disc with approach/recede velocity tick for moving targets.
+  - **Live trajectory trails** (per-target breadcrumb history) toggled with short `OK`; hold `OK` on the Radar screen to restart the sensor and clear all tracked targets and trails.
+- **Handheld Motion Filter (Default: On)**:
+  - Pure-C post-processing filter (`ld2423_filter.c`) that suppresses ghost targets, jitter, range-bin jumps, and false motion flags when holding the Flipper by hand; toggleable off for fixed mounts.
 - **On-Device HLK-LD2423 Hardware Control**:
   - Configure **Max Detection Distance** (`1.0m`–`8.0m`, cmd `0x09`) and **Max Angle** (`±15°`–`±60°`, cmd `0x09`).
   - Toggle **Multi-Target (3)** vs. **Single-Target (1)** tracking mode (cmd `0x0B`).
-  - Automatically queries **Firmware Version** (cmd `0x06`) and **Active Testing Scope** (cmd `0x0A`) on startup.
+  - Automatically queries **Firmware Version** (cmd `0x06`) and **Active Testing Scope** (cmd `0x0A`) on startup, and persists/re-applies app-configured sensor settings across launches and restarts.
   - Trigger **Radar Restart** (cmd `0x0C`) or **Factory Reset** (cmd `0x0D`) directly from the Flipper.
 - **Flipper Zero Conveniences**:
   - **Auto 5V GPIO (OTG)** power enable on launch and clean restore on exit.
@@ -71,6 +71,41 @@ Use **Left / Right** at any time to cycle through all 4 screens. **Back** return
 
 ---
 
+## Real-World Caveats & Notes
+
+Testing on physical HLK-LD2423 hardware revealed several practical limitations of the module and the workarounds built into this app:
+
+### Handheld Use vs. Stationary Sensor Design (`Config → Handheld`, default: On)
+
+The HLK-LD2423 is designed for a fixed, stationary mount. Holding or moving it by hand introduces one-off ghost targets, position jitter, sudden range jumps (each range bin is `~740 mm`), and false "moving" flags on people who are standing still. Because the sensor only outputs finished target tracks (no raw radar IQ or range-Doppler data), **Handheld mode** filters reported targets in software before displaying them:
+
+- **Confirmation & dropout:** A target appears only after showing up in 3 of the last 5 reports, and disappears after 3 missed reports in a row.
+- **Alpha-beta smoothing:** Damps jitter while still keeping up with fast movers.
+- **Jump rejection:** Readings implying movement faster than `15 m/s` (faster than any sprinting human), plus one range bin (`750 mm`) of noise, are ignored. After 3 consistent rejections at the new spot, the filter re-acquires so a track can never get stuck.
+- **Still/moving hysteresis:** Uses smoothed speed (`≤ 20 cm/s` to enter static, `> 35 cm/s` to switch back to moving) to absorb hand sway.
+
+**Caveats:** Handheld filtering adds a slight delay (a few frames) when targets appear or leave, and rapid panning or sweeping can still cause the sensor's own internal tracker to lock onto persistent ghosts. Turn **Handheld** off when fixed-mounted to see raw sensor output. Tuning constants live in `ld2423_filter.h`.
+
+### Stale / Stuck Sensor Tracks
+
+Moving the radar between rooms or swinging it abruptly can leave lingering ghost tracks inside the LD2423's own tracker. **Hold `OK` on the Radar screen** (or run **Config → Restart Radar**) to reboot the module and clear both its internal tracker and the app's filter/trails.
+
+### Saved Settings & Sensor Config Re-Apply
+
+App settings (`Units`, `Handheld`, `Trails`, `Mirror X`, `Arrival`, `UART Baud`, zoom, and Targets table view) are saved to `SD Card/apps_data/ld2423_radar/settings.bin` and restored on launch.
+
+Because the Flipper turns off the 5V OTG rail on exit (when enabled by the app) and sensor restarts/power cycles can reset module configuration, once you change **Max Dist**, **Max Angle**, or **Track Mode** from the app, those values are saved and **automatically re-sent on every launch and after every radar restart**, then read back to confirm (`Settings restored`).
+
+**Caveats:**
+- After a restart, the app waits for the sensor to finish rebooting (detected via a ≥300 ms report gap or a 5 s fallback, plus a 500 ms settle delay) before re-applying saved settings, so your configured limits take a couple of seconds to come back.
+- Until you change `Max Dist`, `Max Angle`, or `Track Mode` in the app—or after you run **Factory Reset**—the app leaves whatever configuration is already on the sensor untouched.
+
+### 3-Wire vs. 4-Wire Wiring
+
+If `Flipper TX (Pin 13) → LD2423 RX (Pin 3)` is not connected, live target tracking and Handheld filtering still work, but firmware/scope queries, config changes, long-`OK` restart, and automatic settings restore will not reach the sensor.
+
+---
+
 ## Building & Running
 
 ### Build / Launch with uFBT
@@ -83,7 +118,9 @@ ufbt launch
 
 The compiled `.fap` is written to `dist/ld2423_radar.fap` (category: **GPIO**).
 
-### Run Protocol Unit Tests (Host)
+### Run Unit Tests (Host)
+
+Protocol parser & command builder tests:
 
 ```bash
 cc -std=c11 -Wall -Wextra -Werror ld2423_protocol.c tests/test_ld2423_protocol.c -lm -o /tmp/test_ld2423 && /tmp/test_ld2423
@@ -95,28 +132,11 @@ Handheld filter tests:
 cc -std=c11 -Wall -Wextra -Werror ld2423_filter.c tests/test_ld2423_filter.c -lm -o /tmp/test_ld2423_filter && /tmp/test_ld2423_filter
 ```
 
-### Saved Settings
-
-App settings (Units, Handheld, Trails, Mirror X, Arrival, UART Baud, zoom, Targets table view) are saved to `SD Card/apps_data/ld2423_radar/settings.bin` and restored on launch.
-
-Once you change **Max Dist**, **Max Angle** or **Track Mode** from the app, those values are re-sent to the sensor on every launch and after every radar restart (long `OK` on the Radar screen, or **Config → Restart Radar**), then read back to confirm. **Factory Reset** stops this until you change them again.
-
-### Handheld Mode (default: On)
-
-The LD2423 assumes it is mounted still, so holding it by hand creates ghost targets, jitter and false "moving" flags. With **Config → Handheld** on, the app filters the sensor's targets before showing them:
-
-- A target appears only after showing up in 3 of the last 5 reports, and disappears after 3 missed reports in a row.
-- Positions are smoothed with an alpha-beta filter, which damps jitter while still keeping up with fast movers.
-- Readings that would mean moving faster than 15 m/s (faster than any sprinting human), plus one range bin of noise, are ignored. A target that stays at its new spot is picked up again after 3 reports.
-- "Still" vs. "moving" uses smoothed speed with hysteresis: still at ≤ 20 cm/s, moving at > 35 cm/s.
-
-Turn it off for a fixed mount to see the raw sensor output. Tuning constants are in `ld2423_filter.h`.
-
 ---
 
 ## Using with an ESP32-S2 (Standalone)
 
-`ld2423_protocol.h` and `ld2423_protocol.c` are pure standard C with **zero Flipper Zero dependencies**, so you can drop them straight into an **ESP32-S2** project (Arduino IDE, PlatformIO, or ESP-IDF) to log data over USB or stream targets over Wi-Fi.
+`ld2423_protocol.h` / `ld2423_protocol.c` (and optionally `ld2423_filter.h` / `ld2423_filter.c` for handheld use) are pure standard C with **zero Flipper Zero dependencies**, so you can drop them straight into an **ESP32-S2** project (Arduino IDE, PlatformIO, or ESP-IDF) to log data over USB or stream targets over Wi-Fi.
 
 ### ESP32-S2 Wiring
 
@@ -189,4 +209,4 @@ void loop() {
 
 ## Credits & License
 
-Originally adapted from [TownOfBulls/flipperzero-ld2450-radar](https://github.com/TownOfBulls/flipperzero-ld2450-radar) (by Villatoro). Licensed under the [MIT License](LICENSE).
+Originally adapted from [TownOfBulls/flipperzero-ld2450-radar](https://github.com/TownOfBulls/flipperzero-ld2450-radar) (by Villatoro). Licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
